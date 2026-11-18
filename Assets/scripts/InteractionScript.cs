@@ -2,20 +2,12 @@ using UnityEngine;
 
 public class InteractionScript : Interactive
 {
-    // Start is called once before the first execution of Update after the MonoBehaviour is created
-    void Start()
-    {
-        
-    }
-
-    // Update is called once per frame
-    void Update()
-    {
-        
-    }
+    public NukeExplosion explosion;
+    public NuclearExplosion explosion2d;
 
     public new void Interact()
-    {
-        
+    {   
+        explosion2d.Play(new Vector3(0, 0, 500f)); 
+        //explosion.Detonate();
     }
 }
