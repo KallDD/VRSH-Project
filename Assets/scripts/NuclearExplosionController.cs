@@ -49,11 +49,48 @@ public class NuclearExplosionController : MonoBehaviour
     [SerializeField] private bool autoConfigureExplosion = true;
     [SerializeField] private int totalFrames = 106;
     [SerializeField] private float framesPerSecond = 24f;
-    [Tooltip("Seconds the last frame stays visible before fading.")]
+    [Tooltip("Seconds the last frame stays visible before fading. The cloud keeps growing / rising during this (see below).")]
     [SerializeField] private float holdLastFrame = 0.2f;
-    [Tooltip("Seconds the last frame takes to fade to nothing.")]
+    [Tooltip("Seconds the last frame takes to fade to nothing. The cloud keeps growing / rising during this (see below).")]
     [SerializeField] private float fadeOutDuration = 1.5f;
     [SerializeField] private float explosionDelay = 0f;
+
+    [Header("Explosion: Slow Ending")]
+    [Tooltip("Play the start at Frames Per Second, then let the animation gradually slow down (like a real cloud " +
+             "that decelerates) so the last frames are stretched out. Requires Auto Configure Explosion.")]
+    [SerializeField] private bool slowDownEnding = true;
+    [Tooltip("Frame where the slow-down begins. Frames before it play at normal speed.")]
+    [SerializeField] private int slowDownFromFrame = 70;
+    [Tooltip("Seconds the frames from 'Slow Down From Frame' to the last frame take. Longer = slower, longer-lasting cloud.")]
+    [SerializeField] private float slowSectionDuration = 6f;
+
+    [Header("Explosion: Flipbook Blending")]
+    [Tooltip("Crossfade between neighbouring frames so slowed-down frames don't visibly step. " +
+             "Turns on the material's flipbook blending and adds the needed vertex streams (UV2, AnimBlend) at startup.")]
+    [SerializeField] private bool flipbookBlending = true;
+
+    [Header("Explosion: Drift & Grow")]
+    [Tooltip("How much the sprite grows by the time it has faded out. Starts with the slow ending " +
+             "(or at the last frame if Slow Ending is off) so the motion takes over smoothly as the frames slow down. 0.15 = 15% bigger.")]
+    [SerializeField] private float afterGrow = 0.15f;
+    [Tooltip("How far the sprite drifts up over the same time, as a fraction of its height. 0.08 = 8% of its height.")]
+    [SerializeField] private float afterRise = 0.08f;
+    [Tooltip("Sprites scale around their center, so growing pushes the bottom down. This adds extra rise so the base stays put.")]
+    [SerializeField] private bool keepBaseInPlace = true;
+    [Tooltip("Normalized time (motion start -> fully faded) -> normalized grow / rise amount. " +
+             "Starts flat so there is no jolt, then keeps moving while the sprite fades.")]
+    [SerializeField] private AnimationCurve afterMotionEase =
+        new AnimationCurve(new Keyframe(0f, 0f, 0f, 0f), new Keyframe(1f, 1f, 1.2f, 1.2f));
+
+    // ------------------------------------------------------------------ Hold until released
+    [Header("Explosion: Hold Until Released")]
+    [Tooltip("Keep the last frame on screen (no fade) until ReleaseHold() is called, e.g. from the info panel's " +
+             "'Back to start' button. The shockwave, dust, plants and sound still finish on their own.")]
+    [SerializeField] private bool holdUntilReleased = true;
+    [Tooltip("Used instead of After Motion Ease while holding: the grow / rise ends with zero speed exactly when " +
+             "the cloud freezes, so it settles instead of stopping abruptly.")]
+    [SerializeField] private AnimationCurve holdMotionEase =
+        new AnimationCurve(new Keyframe(0f, 0f, 0f, 0f), new Keyframe(1f, 1f, 0f, 0f));
  
     // ------------------------------------------------------------------ Shockwave
     [Header("Shockwave Sphere")]
@@ -126,8 +163,19 @@ public class NuclearExplosionController : MonoBehaviour
     [Header("Audio")]
     [SerializeField] private AudioSource audioSource;
     [SerializeField] private AudioClip explosionClip;
+    [Tooltip("Fixed delay, used only when 'Play When Shockwave Hits Player' is off or no player / shockwave sphere is found.")]
     [SerializeField] private float audioDelay = 0f;
     [Range(0f, 1f)] [SerializeField] private float audioVolume = 1f;
+    [Tooltip("Extra loudness beyond volume 1. 1 = original clip. Higher values raise the quiet parts (rumble, tail) and " +
+             "softly limit the peaks so they don't clip. Try 2-4.")]
+    [Range(1f, 8f)] [SerializeField] private float audioGain = 2.5f;
+    [Tooltip("Realistic order: flash -> silence -> bang when the shockwave reaches the player. " +
+             "Works at any distance, also if the player moves or teleports. If the wave never reaches the player, " +
+             "the sound starts when the wave ends.")]
+    [SerializeField] private bool playWhenShockwaveHitsPlayer = true;
+    [SerializeField] private string playerTag = "Player";
+    [Tooltip("Start the sound this many seconds before the hit, to compensate for a quiet build-up at the start of the clip.")]
+    [SerializeField] private float audioLeadTime = 0f;
  
     // ------------------------------------------------------------------ Vegetation
     [Header("Vegetation")]
@@ -136,7 +184,7 @@ public class NuclearExplosionController : MonoBehaviour
         new AnimationCurve(new Keyframe(0f, 1f), new Keyframe(1f, 0.35f));
     [Tooltip("Only colliders on these layers can be hit by the shockwave. Also make sure the sphere's layer collides with them in the Physics matrix.")]
     [SerializeField] private LayerMask vegetationLayers = ~0;
-    [Tooltip("Extra seconds plants stay bent after both the shockwave and the explosion animation have finished.")]
+    [Tooltip("Extra seconds plants stay bent after the shockwave has finished (independent of the explosion animation).")]
     [SerializeField] private float vegetationHoldExtra = 0.5f;
     [Tooltip("Time reserved at the end so plants can finish springing back before OnFinished fires.")]
     [SerializeField] private float vegetationRecoverTime = 2.5f;
@@ -161,8 +209,15 @@ public class NuclearExplosionController : MonoBehaviour
     private bool explosionStarted, audioStarted, vegetationReleased, waveActive, waveMovedThisFrame;
     private float currentRadius, prevRadius, lastWaveN, lastFlashN, masterFade = 1f;
     private float stopElapsed, stopDuration, audioBaseVolume = 1f, dustCarry;
+    private ParticleSystem.Particle[] explosionBuffer;
+    private Transform player;
+    private bool afterMotionStarted;
+    private float afterPrevE, afterBaseHeight;
+    private bool holdReleased, holdPaused;
  
     public bool IsPlaying => isPlaying;
+    /// <summary>True while the cloud is frozen on its last frame, waiting for ReleaseHold().</summary>
+    public bool IsHolding => holdPaused;
  
     // ================================================================== Lifecycle
     private void Awake()
@@ -181,6 +236,7 @@ public class NuclearExplosionController : MonoBehaviour
             explosionRenderer = explosionParticles.GetComponent<ParticleSystemRenderer>();
             if (explosionRenderer != null)
             {
+                if (flipbookBlending) SetupFlipbookBlending(explosionRenderer);
                 explosionColorId = FindColorProperty(explosionRenderer);
                 var mat = explosionRenderer.sharedMaterial;
                 if (mat != null && mat.HasProperty(explosionColorId)) explosionBaseColor = mat.GetColor(explosionColorId);
@@ -230,6 +286,7 @@ public class NuclearExplosionController : MonoBehaviour
         {
             audioSource.playOnAwake = false;
             audioBaseVolume = audioSource.volume;
+            GetBoostedClip(); // build now so there's no hitch when the bang plays
         }
     }
  
@@ -249,8 +306,14 @@ public class NuclearExplosionController : MonoBehaviour
         }
  
         Step(Time.deltaTime);
-        if (t >= finishTime) Finish();
+        // While holding, everything else finishes but the cloud stays until ReleaseHold()
+        if (t >= finishTime && !WaitingForRelease) Finish();
     }
+
+    private bool WaitingForRelease => holdUntilReleased && !holdReleased && explosionParticles != null;
+
+    /// <summary>Seconds from Play() to the moment the fade would start (end of Hold Last Frame).</summary>
+    private float HoldPoint => explosionDelay + animDuration + holdLastFrame;
  
     // ================================================================== Public API
     [ContextMenu("Play")]
@@ -261,21 +324,22 @@ public class NuclearExplosionController : MonoBehaviour
         WarnAboutLightSetup();
         ApplyAlignmentOverride(false); // re-apply in case something reset it
  
-        animDuration = totalFrames / Mathf.Max(1f, framesPerSecond);
+        animDuration = autoConfigureExplosion ? FlipbookDuration() : totalFrames / Mathf.Max(1f, framesPerSecond);
         explosionLifetime = autoConfigureExplosion
             ? animDuration + holdLastFrame + fadeOutDuration
             : (explosionParticles != null ? explosionParticles.main.startLifetime.constantMax : 0f);
  
-        float explosionVisualEnd = explosionDelay + animDuration + holdLastFrame;
         float shockEnd = shockwaveDelay + shockwaveDuration;
-        releaseTime = Mathf.Max(shockEnd, explosionVisualEnd) + vegetationHoldExtra;
+        FindPlayer();
+        // Plants follow the shockwave only, not the (possibly long, slowed-down) explosion animation.
+        releaseTime = shockEnd + vegetationHoldExtra;
  
         finishTime = Mathf.Max(
             explosionDelay + explosionLifetime,
             shockEnd + (dustParticles != null ? dustLifetime.y : 0f),
             releaseTime + vegetationRecoverTime,
             flashDelay + flashDuration,
-            audioSource != null && explosionClip != null ? audioDelay + explosionClip.length : 0f);
+            audioSource != null && explosionClip != null ? EstimateAudioStart() + explosionClip.length : 0f);
  
         ResetVegetation();
  
@@ -283,6 +347,9 @@ public class NuclearExplosionController : MonoBehaviour
         explosionStarted = audioStarted = vegetationReleased = waveActive = waveMovedThisFrame = false;
         currentRadius = prevRadius = lastWaveN = lastFlashN = 0f;
         dustCarry = 0f;
+        afterMotionStarted = false;
+        afterPrevE = 0f;
+        holdReleased = holdPaused = false;
         masterFade = 1f;
         stopping = false;
         isPlaying = true;
@@ -320,6 +387,23 @@ public class NuclearExplosionController : MonoBehaviour
     }
  
     public void StopImmediate() => Stop(0f);
+
+    /// <summary>
+    /// Lets a held cloud fade out (Fade Out Duration) and finish. Called by the info panel's "Back to start" button.
+    /// If called before the cloud has frozen, it simply fades at the normal time.
+    /// </summary>
+    public void ReleaseHold()
+    {
+        if (!isPlaying || holdReleased) return;
+        holdReleased = true;
+        if (!holdPaused) return;
+
+        holdPaused = false;
+        if (explosionParticles != null) explosionParticles.Play(true); // resumes the paused particle -> its fade plays
+        // Remaining particle lifetime = the rest of Hold Last Frame (already used up) + the fade
+        float remaining = explosionLifetime - (animDuration + holdLastFrame);
+        finishTime = Mathf.Max(finishTime, t + remaining);
+    }
  
     // ================================================================== Simulation
     private void Step(float dt)
@@ -328,6 +412,8 @@ public class NuclearExplosionController : MonoBehaviour
         waveMovedThisFrame = false;
  
         TickExplosion();
+        TickAfterMotion();
+        TickHold();
         TickFlash();
         TickAudio();
         TickShockwave();
@@ -348,6 +434,64 @@ public class NuclearExplosionController : MonoBehaviour
         explosionParticles.Play(true);
     }
  
+    /// <summary>Freezes the explosion particle on its last frame just before its fade would begin.</summary>
+    private void TickHold()
+    {
+        if (!WaitingForRelease || holdPaused || !explosionStarted || t < HoldPoint) return;
+        explosionParticles.Pause(true);
+        holdPaused = true;
+    }
+
+    /// <summary>After the last frame: slowly grow the sprite and drift it upward while it holds and fades.</summary>
+    private void TickAfterMotion()
+    {
+        if (explosionParticles == null || !explosionStarted) return;
+        if (Mathf.Approximately(afterGrow, 0f) && Mathf.Approximately(afterRise, 0f)) return;
+
+        float motionFrom = autoConfigureExplosion && UseSlowEnding(out int slowFrom, out _)
+            ? slowFrom / Mathf.Max(1f, framesPerSecond)
+            : animDuration;
+        float start = explosionDelay + motionFrom;
+        // With holding on, the motion ends (and settles) at the freeze point instead of continuing through the fade.
+        // Not tied to holdReleased, so an early release doesn't switch curves mid-motion (that would make the cloud jump).
+        bool holding = holdUntilReleased;
+        float span = holding ? animDuration + holdLastFrame - motionFrom : explosionLifetime - motionFrom;
+        if (holdPaused) return;
+        if (span <= 0.0001f || t < start) return;
+
+        AnimationCurve ease = holding ? holdMotionEase : afterMotionEase;
+        float e = ease.Evaluate(Mathf.Clamp01((t - start) / span));
+        if (afterMotionStarted && Mathf.Approximately(e, afterPrevE)) return;
+
+        int max = explosionParticles.main.maxParticles;
+        if (explosionBuffer == null || explosionBuffer.Length < max) explosionBuffer = new ParticleSystem.Particle[max];
+        int count = explosionParticles.GetParticles(explosionBuffer);
+        if (count == 0) return;
+
+        if (!afterMotionStarted)
+        {
+            afterMotionStarted = true;
+            afterPrevE = 0f;
+            afterBaseHeight = explosionBuffer[0].GetCurrentSize3D(explosionParticles).y;
+        }
+
+        float sizeRatio = (1f + afterGrow * e) / Mathf.Max(0.0001f, 1f + afterGrow * afterPrevE);
+        float riseFactor = afterRise + (keepBaseInPlace ? afterGrow * 0.5f : 0f);
+        float riseDelta = afterBaseHeight * riseFactor * (e - afterPrevE);
+
+        Vector3 up = explosionParticles.main.simulationSpace == ParticleSystemSimulationSpace.Local
+            ? explosionParticles.transform.InverseTransformDirection(Vector3.up)
+            : Vector3.up;
+
+        for (int i = 0; i < count; i++)
+        {
+            explosionBuffer[i].startSize3D *= sizeRatio;
+            explosionBuffer[i].position += up * riseDelta;
+        }
+        explosionParticles.SetParticles(explosionBuffer, count);
+        afterPrevE = e;
+    }
+
     private void TickFlash()
     {
         if (flashLight == null) return;
@@ -372,10 +516,103 @@ public class NuclearExplosionController : MonoBehaviour
  
     private void TickAudio()
     {
-        if (audioStarted || t < audioDelay) return;
+        if (audioStarted) return;
+
+        if (!UseShockwaveAudio())
+        {
+            if (t >= audioDelay) StartAudio();
+            return;
+        }
+
+        float dur = Mathf.Max(0.0001f, shockwaveDuration);
+        float n = (t - shockwaveDelay) / dur;
+        if (n >= 1f) { StartAudio(); return; } // wave ended without reaching the player
+
+        float ahead = n + audioLeadTime / dur;
+        if (ahead < 0f) return;
+        float radiusAhead = shockwaveRadiusCurve.Evaluate(Mathf.Min(ahead, 1f)) * shockwaveMaxRadius;
+        if (radiusAhead >= DistanceToPlayer()) StartAudio();
+    }
+
+    private void StartAudio()
+    {
         audioStarted = true;
-        if (audioSource != null && explosionClip != null)
-            audioSource.PlayOneShot(explosionClip, audioVolume);
+        if (audioSource == null || explosionClip == null) return;
+        audioSource.PlayOneShot(GetBoostedClip(), audioVolume);
+        finishTime = Mathf.Max(finishTime, t + explosionClip.length); // player may have moved since Play()
+    }
+
+    private AudioClip boostedClip;
+    private float boostedClipGain = -1f;
+
+    /// <summary>
+    /// AudioSource volume caps at 1, so extra loudness is baked into a copy of the clip: gain + tanh soft limiter.
+    /// Built once (rebuilt if audioGain changes). Needs the clip's Load Type to be Decompress On Load.
+    /// </summary>
+    private AudioClip GetBoostedClip()
+    {
+        if (explosionClip == null || audioGain <= 1.001f) return explosionClip;
+        if (boostedClip != null && Mathf.Approximately(boostedClipGain, audioGain)) return boostedClip;
+
+        if (explosionClip.loadState != AudioDataLoadState.Loaded) explosionClip.LoadAudioData();
+        var data = new float[explosionClip.samples * explosionClip.channels];
+        if (!explosionClip.GetData(data, 0))
+        {
+            Debug.LogWarning("NuclearExplosionController: could not read explosion clip data for audioGain. " +
+                             "Set the clip's Load Type to 'Decompress On Load'.", this);
+            return explosionClip;
+        }
+        for (int i = 0; i < data.Length; i++)
+            data[i] = (float)System.Math.Tanh(data[i] * audioGain);
+
+        if (boostedClip != null) Destroy(boostedClip);
+        boostedClip = AudioClip.Create(explosionClip.name + "_boosted", explosionClip.samples,
+                                       explosionClip.channels, explosionClip.frequency, false);
+        boostedClip.SetData(data, 0);
+        boostedClipGain = audioGain;
+        return boostedClip;
+    }
+
+    private bool UseShockwaveAudio()
+    {
+        if (!playWhenShockwaveHitsPlayer || shockwaveSphere == null) return false;
+        if (player == null) FindPlayer();
+        return player != null;
+    }
+
+    private void FindPlayer()
+    {
+        if (player != null || string.IsNullOrEmpty(playerTag)) return;
+        try
+        {
+            var go = GameObject.FindWithTag(playerTag);
+            if (go != null) player = go.transform;
+        }
+        catch (UnityException) { } // tag not defined in the project
+    }
+
+    private float DistanceToPlayer() => Vector3.Distance(player.position, transform.position + shockwaveOffset);
+
+    /// <summary>Predicted audio start, so finishTime leaves room for the clip. Corrected in StartAudio if needed.</summary>
+    private float EstimateAudioStart()
+    {
+        if (!UseShockwaveAudio()) return audioDelay;
+        float dist = DistanceToPlayer();
+        const int steps = 64;
+        for (int i = 0; i <= steps; i++)
+        {
+            float u = (float)i / steps;
+            if (shockwaveRadiusCurve.Evaluate(u) * shockwaveMaxRadius >= dist)
+                return Mathf.Max(0f, shockwaveDelay + u * shockwaveDuration - audioLeadTime);
+        }
+        return shockwaveDelay + shockwaveDuration;
+    }
+
+    private static bool HasTagInParents(Transform tr, string tag)
+    {
+        for (; tr != null; tr = tr.parent)
+            if (tr.CompareTag(tag)) return true;
+        return false;
     }
  
     private void TickShockwave()
@@ -512,6 +749,15 @@ public class NuclearExplosionController : MonoBehaviour
     private void OnShockwaveHit(Collider other)
     {
         if (!isPlaying || stopping) return;
+
+        // Backup for the distance check: the sphere's surface touched the player's collider.
+        if (!audioStarted && playWhenShockwaveHitsPlayer && !string.IsNullOrEmpty(playerTag) &&
+            HasTagInParents(other.transform, playerTag))
+        {
+            StartAudio();
+            return;
+        }
+
         if ((vegetationLayers.value & (1 << other.gameObject.layer)) == 0) return;
  
         var bendable = other.GetComponentInParent<ShockwaveBendable>();
@@ -565,6 +811,7 @@ public class NuclearExplosionController : MonoBehaviour
     {
         isPlaying = false;
         stopping = false;
+        holdPaused = false;
         masterFade = 1f;
  
         if (explosionParticles != null)
@@ -597,7 +844,8 @@ public class NuclearExplosionController : MonoBehaviour
     // ================================================================== Helpers
     private void ConfigureExplosion()
     {
-        float anim = totalFrames / Mathf.Max(1f, framesPerSecond);
+        float fps = Mathf.Max(1f, framesPerSecond);
+        float anim = FlipbookDuration();
         float life = anim + holdLastFrame + fadeOutDuration;
  
         var main = explosionParticles.main;
@@ -611,7 +859,7 @@ public class NuclearExplosionController : MonoBehaviour
         emission.rateOverTime = 0f;
         emission.SetBursts(new[] { new ParticleSystem.Burst(0f, 1) });
  
-        // Flipbook: play frames 0..N-1 over `anim` seconds, then hold the last frame
+        // Flipbook: play frames 0..N-1 (optionally slowing down toward the end), then hold the last frame
         var tsa = explosionParticles.textureSheetAnimation;
         tsa.enabled = true;
         tsa.cycleCount = 1;
@@ -621,15 +869,52 @@ public class NuclearExplosionController : MonoBehaviour
             ? tsa.spriteCount
             : tsa.numTilesX * tsa.numTilesY;
         tiles = Mathf.Max(tiles, totalFrames);
- 
-        float tAnim = Mathf.Clamp(anim / life, 0.0001f, 1f);
-        float end = Mathf.Clamp01((totalFrames - 0.5f) / tiles);
-        float slope = end / tAnim;
-        var curve = new AnimationCurve(
-            new Keyframe(0f, 0f, 0f, slope),
-            new Keyframe(tAnim, end, slope, 0f),
-            new Keyframe(1f, end, 0f, 0f));
-        tsa.frameOverTime = new ParticleSystem.MinMaxCurve(1f, curve);
+
+        // Curve value v shows frame v * tiles. With blending, a fractional frame mixes in the next tile, so end exactly
+        // on the last frame (otherwise it would blend toward an empty / wrong tile). Without blending, aim mid-frame.
+        float endFrame = flipbookBlending ? totalFrames - 1f : totalFrames - 0.5f;
+        float toV = 1f / tiles;      // frames -> curve value
+        float toN = 1f / life;       // seconds -> normalized lifetime
+        float rateToSlope = life / tiles; // frames/second -> curve slope
+
+        var keys = new List<Keyframe>();
+        if (!UseSlowEnding(out int slowFrom, out float slowT))
+        {
+            float tEnd = Mathf.Clamp(anim * toN, 0.0001f, 1f);
+            float s = endFrame * toV / tEnd;
+            keys.Add(new Keyframe(0f, 0f, 0f, s));
+            keys.Add(new Keyframe(tEnd, endFrame * toV, s, 0f));
+        }
+        else
+        {
+            // Normal speed up to slowFrom, then an exponential slow-down that starts at the same speed
+            // (no visible jolt) and covers the remaining frames in slowT seconds.
+            float tA = slowFrom / fps;
+            float sNormal = fps * rateToSlope;
+            if (tA > 0f) keys.Add(new Keyframe(0f, 0f, 0f, sNormal)); // else the first sample below is at t = 0
+
+            float d = endFrame - slowFrom;
+            float k = SolveDecay(d, slowT, fps);
+            float denom = 1f - Mathf.Exp(-k * slowT);
+            // Particle System curves allow at most 8 keys (more and Unity falls back to a constant, so the
+            // flipbook gets stuck on frame 1). 1 start key + 6 samples + 1 end key = 8. Samples are packed toward
+            // the fast start (power 1.5); with exact tangents the error is ~0.01 frames.
+            const int samples = 5;
+            for (int i = 0; i <= samples; i++)
+            {
+                float tau = slowT * Mathf.Pow((float)i / samples, 1.5f);
+                float ex = Mathf.Exp(-k * tau);
+                float frame = k > 0f ? slowFrom + d * (1f - ex) / denom : slowFrom + d * tau / slowT;
+                float rate = k > 0f ? d * k * ex / denom : d / slowT;
+                float slope = rate * rateToSlope;
+                bool last = i == samples;
+                keys.Add(new Keyframe(Mathf.Min((tA + tau) * toN, 1f), frame * toV, slope, last ? 0f : slope));
+            }
+        }
+
+        float tAnim = Mathf.Clamp(anim * toN, 0.0001f, 1f);
+        if (tAnim < 0.9999f) keys.Add(new Keyframe(1f, endFrame * toV, 0f, 0f));
+        tsa.frameOverTime = new ParticleSystem.MinMaxCurve(1f, new AnimationCurve(keys.ToArray()));
  
         // Fade out after the hold
         var col = explosionParticles.colorOverLifetime;
@@ -638,10 +923,108 @@ public class NuclearExplosionController : MonoBehaviour
         var g = new Gradient();
         g.SetKeys(
             new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) },
-            new[] { new GradientAlphaKey(1f, 0f), new GradientAlphaKey(1f, tHold), new GradientAlphaKey(0f, 1f) });
+            SmoothFadeKeys(tHold));
         col.color = g;
     }
  
+    /// <summary>
+    /// Alpha keys: fully visible until tHold, then a smoothstep fade to 0 (no visible kink at the start or end,
+    /// unlike a straight linear fade). Gradients allow 8 keys: 0, tHold, 5 samples, 1.
+    /// </summary>
+    private static GradientAlphaKey[] SmoothFadeKeys(float tHold)
+    {
+        tHold = Mathf.Clamp(tHold, 0f, 0.999f);
+        var keys = new List<GradientAlphaKey>();
+        if (tHold > 0f) keys.Add(new GradientAlphaKey(1f, 0f));
+        const int samples = 5;
+        for (int i = 0; i <= samples + 1; i++)
+        {
+            float u = (float)i / (samples + 1);
+            float a = 1f - u * u * (3f - 2f * u);
+            keys.Add(new GradientAlphaKey(a, Mathf.Lerp(tHold, 1f, u)));
+        }
+        return keys.ToArray();
+    }
+
+    /// <summary>True when the slow ending applies; returns the frame it starts at and its duration.</summary>
+    private bool UseSlowEnding(out int fromFrame, out float duration)
+    {
+        fromFrame = Mathf.Clamp(slowDownFromFrame, 0, Mathf.Max(0, totalFrames - 2));
+        duration = Mathf.Max(0.01f, slowSectionDuration);
+        return slowDownEnding && totalFrames > 2;
+    }
+
+    /// <summary>Seconds from the first frame to the last frame being reached (with Auto Configure Explosion).</summary>
+    private float FlipbookDuration()
+    {
+        float fps = Mathf.Max(1f, framesPerSecond);
+        if (!UseSlowEnding(out int from, out float slowT)) return totalFrames / fps;
+        return from / fps + slowT;
+    }
+
+    /// <summary>
+    /// Finds k so that frames(t) = d * (1 - e^-kt) / (1 - e^-kT) starts at `startRate` frames/s.
+    /// Returns 0 when the section isn't slower than normal speed (then it plays linearly).
+    /// </summary>
+    private static float SolveDecay(float d, float T, float startRate)
+    {
+        if (d <= 0f || startRate * T <= d * 1.001f) return 0f;
+        System.Func<float, float> rateAt0 = kk => d * kk / (1f - Mathf.Exp(-kk * T));
+        float lo = 1e-5f, hi = startRate / d + 1f / T;
+        while (rateAt0(hi) < startRate && hi < 1e4f) hi *= 2f;
+        for (int i = 0; i < 50; i++)
+        {
+            float mid = 0.5f * (lo + hi);
+            if (rateAt0(mid) < startRate) lo = mid; else hi = mid;
+        }
+        return 0.5f * (lo + hi);
+    }
+
+    /// <summary>Turns on flipbook frame blending on the explosion material and adds the UV2 / AnimBlend vertex streams.</summary>
+    private void SetupFlipbookBlending(ParticleSystemRenderer r)
+    {
+        bool any = false;
+        foreach (var mat in r.materials) // instances, so the shared asset is not modified
+        {
+            if (mat == null) continue;
+            if (mat.HasProperty("_FlipbookMode"))          // Built-in Particles/Standard (Unlit)
+            {
+                mat.SetFloat("_FlipbookMode", 1f);
+                mat.EnableKeyword("_REQUIRE_UV2");
+                any = true;
+            }
+            else if (mat.HasProperty("_FlipbookBlending")) // URP / HDRP particle shaders
+            {
+                mat.SetFloat("_FlipbookBlending", 1f);
+                mat.EnableKeyword("_FLIPBOOKBLENDING_ON");
+                any = true;
+            }
+            else
+            {
+                Debug.LogWarning($"[NuclearExplosionController] Material '{mat.name}' has no flipbook blending option. " +
+                                 "Use a particle shader (e.g. Particles/Standard Unlit or URP Particles/Unlit) or turn off Flipbook Blending.", r);
+            }
+        }
+        if (!any) return;
+
+        // Mesh particles with GPU instancing read the frame from fixed per-instance data. Custom vertex streams
+        // change that layout, and the shader then always sees frame 0. The explosion is a single particle,
+        // so instancing gains nothing: turn it off and use the regular UV2 / AnimBlend streams.
+        if (r.renderMode == ParticleSystemRenderMode.Mesh && r.enableGPUInstancing)
+            r.enableGPUInstancing = false;
+
+        // The shader expects UV2 and AnimBlend right after UV.
+        var streams = new List<ParticleSystemVertexStream>();
+        r.GetActiveVertexStreams(streams);
+        streams.Remove(ParticleSystemVertexStream.UV2);
+        streams.Remove(ParticleSystemVertexStream.AnimBlend);
+        int uv = streams.IndexOf(ParticleSystemVertexStream.UV);
+        if (uv < 0) { streams.Add(ParticleSystemVertexStream.UV); uv = streams.Count - 1; }
+        streams.Insert(uv + 1, ParticleSystemVertexStream.UV2);
+        streams.Insert(uv + 2, ParticleSystemVertexStream.AnimBlend);
+        r.SetActiveVertexStreams(streams);
+    }
+
     private void SetExplosionTint(float alphaMultiplier)
     {
         if (explosionRenderer == null) return;
