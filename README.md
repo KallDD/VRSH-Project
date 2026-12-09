@@ -26,7 +26,7 @@ The info panel has a language button (English / Finnish).
 | `Assets/scripts/` | Gameplay scripts: button (`InteractionScript`), siren (`SirenController`), explosion (`NuclearExplosionController`), shockwave (`ShockwaveBendable`, `ShockwaveTriggerRelay`), info panel (`InfoPanelController`, `UIGazeButton`), wind ambience (`WindAmbienceController`), `Hemisphere` |
 | `Assets/Tower/Materials/rust.mat` | Tower material, made from the ambientCG Metal062C textures |
 | `Assets/ember-nuke-2.png` | Explosion sprite sheet, rendered by me in JangaFX EmberGen (the simulation itself is not mine, see below) |
-| `Assets/New Material.mat`, `Assets/Smoke.mat`, `Assets/smoke_particle.png`, `Assets/New Terrain.asset`, `Assets/Materials/` | Explosion / smoke / scene materials and the terrain |
+| `Assets/New Material.mat`, `Assets/New Terrain.asset`, `Assets/Materials/` | Explosion and scene materials, and the terrain |
 
 The click sound, siren fallback and wind fallback can also be generated procedurally in code, so the scripts work
 even without the audio files listed below.
