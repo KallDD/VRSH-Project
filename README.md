@@ -1,5 +1,7 @@
 # VRSH Project – Nuclear Blast VR
 
+> This project was made as coursework for the course **VR Systems and Humans 2026** at the University of Oulu.
+
 A mobile VR experience for Google Cardboard, built with Unity. The player stands near a military base, reads a
 gaze-controlled info panel and presses a button. A civil-defense siren sounds, and after a short silence a nuclear
 explosion goes off on the horizon, followed by a shockwave that bends the vegetation. After the blast the info panel
@@ -21,12 +23,10 @@ The info panel has a language button (English / Finnish).
 
 | Path | Contents |
 |------|----------|
-| `Assets/scripts/` | Gameplay scripts: button (`InteractionScript`), siren (`SirenController`), explosion (`NuclearExplosionController`, `ExplosionController`, `NukeExplosion`), shockwave (`ShockwaveBendable`, `ShockwaveTriggerRelay`), info panel (`InfoPanelController`, `UIGazeButton`), wind ambience (`WindAmbienceController`), `Hemisphere` |
-| `Assets/Editor/NukeExplosionBuilder.cs` | Editor tool that builds the layered nuke explosion prefab |
-| `Assets/NukeExplosion/`, `Assets/Nukesprites/` | Explosion prefab, materials, generated textures and the `NuclearExplosion` script |
+| `Assets/scripts/` | Gameplay scripts: button (`InteractionScript`), siren (`SirenController`), explosion (`NuclearExplosionController`), shockwave (`ShockwaveBendable`, `ShockwaveTriggerRelay`), info panel (`InfoPanelController`, `UIGazeButton`), wind ambience (`WindAmbienceController`), `Hemisphere` |
 | `Assets/Tower/Materials/rust.mat` | Tower material, made from the ambientCG Metal062C textures |
-| `Assets/ember-nuke-*.png` | Explosion flipbook rendered with JangaFX EmberGen |
-| `Assets/New Material.mat`, `Assets/Smoke.mat`, `Assets/smoke_particle.png`, `Assets/New Terrain.asset` | Explosion / smoke materials and the terrain |
+| `Assets/ember-nuke-2.png` | Explosion sprite sheet, rendered by me in JangaFX EmberGen (the simulation itself is not mine, see below) |
+| `Assets/New Material.mat`, `Assets/Smoke.mat`, `Assets/smoke_particle.png`, `Assets/New Terrain.asset`, `Assets/Materials/` | Explosion / smoke / scene materials and the terrain |
 
 The click sound, siren fallback and wind fallback can also be generated procedurally in code, so the scripts work
 even without the audio files listed below.
@@ -64,7 +64,7 @@ Source: <https://pixabay.com/sound-effects/>
 |---------|-----------------|-------|
 | [Cardboard Calibration Tool](https://github.com/epyyny/Cardboard-Calibration-Tool) (`com.vrsystems.cardboard-calibration`) | epyyny | Includes the Cardboard XR Plugin (DPI Calibration Fork) and the *Hello Cardboard* sample scene in `Assets/Samples/` |
 | Google Cardboard XR Plugin for Unity | Google (Apache 2.0) | Base of the fork above |
-| CardboardInteract (`Assets/CardboardInteract/`) | *TODO: add author (course material)* | Gaze interaction: `CameraInteract`, `Interactive`, `Grabbable`, `TeleportSurface`, crosshair. Lightly extended (Press/Hold modes) |
+| CardboardInteract (`Assets/CardboardInteract/`) | Course material (VR Systems and Humans 2026, University of Oulu) | Gaze interaction: `CameraInteract`, `Interactive`, `TeleportSurface`, trigger scripts, crosshair. Lightly extended (Press/Hold modes) |
 | TextMesh Pro (`Assets/TextMesh Pro/`) | Unity Technologies | UI text, includes the LiberationSans font (SIL OFL) |
 | Unity Input System `1.14.2` | Unity Technologies | |
 | Unity UI (uGUI) `2.0.0` | Unity Technologies | |
@@ -76,7 +76,9 @@ Source: <https://pixabay.com/sound-effects/>
 
 ### Tools
 
-- [JangaFX EmberGen](https://jangafx.com/software/embergen) – used to render the explosion flipbook (`ember-nuke-*.png`).
+- [JangaFX EmberGen](https://jangafx.com/software/embergen) – used to render the explosion sprite sheet (`ember-nuke-2.png`).
+  The explosion simulation was not made by me; I only rendered it into a sprite sheet. *TODO: the original simulation
+  file is lost, so its exact source is unknown.*
 - Unity 6000.2.9f1.
 
 ## Building
