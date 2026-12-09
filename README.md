@@ -19,7 +19,7 @@ returns with a page on the history of nuclear weapons, and the player can restar
 The game is controlled with gaze only. Look at a button and tilt your head (Twist interaction mode) to press it.
 The info panel has a language button (English / Finnish).
 
-## Project structure (own work)
+## Project structure (made for this project)
 
 | Path | Contents |
 |------|----------|
@@ -33,7 +33,7 @@ even without the audio files listed below.
 
 ## Third-party assets and packages
 
-All assets below are **not made by me**. They are used under the licenses of their respective authors.
+All assets below were **not made for this project**. They are used under the licenses of their respective authors.
 
 ### 3D models, textures and skyboxes
 
